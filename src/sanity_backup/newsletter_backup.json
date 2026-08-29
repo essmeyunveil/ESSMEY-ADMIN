@@ -1,0 +1,20 @@
+[
+  {
+    "_createdAt": "2026-03-28T17:04:26Z",
+    "_id": "QYgiFmmkYC7bfHy8cs0Q4G",
+    "_rev": "QYgiFmmkYC7bfHy8cs0Q0y",
+    "_type": "newsletter",
+    "_updatedAt": "2026-03-28T17:04:26Z",
+    "email": "AHHHH@GMAIL.COM",
+    "subscribedAt": "2026-03-28T17:04:26.118Z"
+  },
+  {
+    "_createdAt": "2025-06-07T13:23:12Z",
+    "_id": "d7f50225-b564-406a-92b5-13560f842e2c",
+    "_rev": "ks3Wa6uoWtrvUOXkuLPouD",
+    "_type": "newsletter",
+    "_updatedAt": "2025-06-07T13:23:20Z",
+    "email": "abhishekraj6279@gmail.com",
+    "subscribedAt": "2025-06-07T13:23:10.211Z"
+  }
+]
