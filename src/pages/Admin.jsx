@@ -1,0 +1,1062 @@
+import { useState, useEffect } from "react";
+import {
+  Routes,
+  Route,
+  Link,
+  useNavigate,
+  useLocation,
+  useParams,
+} from "react-router-dom";
+import { useQueryClient } from "@tanstack/react-query";
+import { useProducts } from "../features/products/useProducts";
+import toast from "react-hot-toast";
+import { useAuth } from "../utils/AuthContext";
+import { getImageUrl } from "../utils/sanity";
+import Migrate from "./Migrate";
+import { db, storage } from "../utils/firebase";
+import { doc, setDoc, addDoc, collection, updateDoc, deleteDoc, getDoc, getDocs, query, orderBy } from "firebase/firestore";
+import { ref, uploadBytes, getDownloadURL } from "firebase/storage";
+
+// Dashboard Component
+const Dashboard = () => {
+  const { data: realProducts = [] } = useProducts();
+  return (
+    <div className="p-6">
+      <h2 className="text-2xl font-serif font-medium mb-6">Dashboard</h2>
+
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+        <div className="bg-white p-6 border border-neutral-200 shadow-sm">
+          <div className="text-neutral-500 mb-2">Total Products</div>
+          <div className="text-3xl font-medium">{realProducts.length}</div>
+          <div className="mt-4 text-sm">
+            <Link
+              to="/admin/products"
+              className="text-blue-600 hover:underline"
+            >
+              View all products →
+            </Link>
+          </div>
+        </div>
+
+        <div className="bg-white p-6 border border-neutral-200 shadow-sm">
+          <div className="text-neutral-500 mb-2">Total Orders</div>
+          <div className="text-3xl font-medium">0</div>
+          <div className="mt-4 text-sm">
+            <Link to="/admin/orders" className="text-blue-600 hover:underline">
+              View all orders →
+            </Link>
+          </div>
+        </div>
+
+        <div className="bg-white p-6 border border-neutral-200 shadow-sm">
+          <div className="text-neutral-500 mb-2">Total Revenue</div>
+          <div className="text-3xl font-medium">₹0.00</div>
+          <div className="mt-4 text-sm">
+            <Link to="/admin/stats" className="text-blue-600 hover:underline">
+              View stats →
+            </Link>
+          </div>
+        </div>
+      </div>
+
+      <div className="mt-8">
+        <h3 className="text-xl font-medium mb-4">Quick Actions</h3>
+        <div className="flex flex-wrap gap-4">
+          <Link to="/admin/products/new" className="btn-primary">
+            Add New Product
+          </Link>
+          <Link to="/admin/orders" className="btn-secondary">
+            View Orders
+          </Link>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+// Products List Component
+const ProductsList = () => {
+  const { data: realProducts = [], isLoading } = useProducts();
+  const queryClient = useQueryClient();
+  const navigate = useNavigate();
+  const [searchTerm, setSearchTerm] = useState("");
+  const [filteredProducts, setFilteredProducts] = useState([]);
+
+  useEffect(() => {
+    if (!searchTerm.trim()) {
+      setFilteredProducts(realProducts);
+      return;
+    }
+    const filtered = realProducts.filter(
+      (product) =>
+        product.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
+        product.category.toLowerCase().includes(searchTerm.toLowerCase())
+    );
+    setFilteredProducts(filtered);
+  }, [searchTerm, realProducts]);
+
+  const handleDelete = async (id) => {
+    if (
+      window.confirm(
+        "Are you sure you want to permanently delete this product?"
+      )
+    ) {
+      try {
+        if (db.__isMock) {
+          const localSaved = localStorage.getItem("essmey_mock_products_v2");
+          if (localSaved) {
+            const list = JSON.parse(localSaved);
+            const updated = list.filter((p) => p._id !== id);
+            localStorage.setItem("essmey_mock_products_v2", JSON.stringify(updated));
+          }
+          queryClient.invalidateQueries({ queryKey: ["products"] });
+          toast.success("Product deleted successfully (Local Mock Mode)");
+          return;
+        }
+        await deleteDoc(doc(db, "products", id));
+        queryClient.invalidateQueries({ queryKey: ["products"] });
+        toast.success("Product deleted successfully");
+      } catch (error) {
+        toast.error("Failed to delete product");
+      }
+    }
+  };
+
+  if (isLoading) return <div className="p-6">Loading inventory...</div>;
+
+  return (
+    <div className="p-6">
+      <div className="flex justify-between items-center mb-6">
+        <h2 className="text-2xl font-serif font-medium">Products</h2>
+        <Link to="/admin/products/new" className="btn-primary">
+          Add New Product
+        </Link>
+      </div>
+
+      <div className="mb-6">
+        <input
+          type="text"
+          placeholder="Search products..."
+          value={searchTerm}
+          onChange={(e) => setSearchTerm(e.target.value)}
+          className="w-full md:w-72 border border-neutral-300 p-3 focus:border-black outline-none"
+        />
+      </div>
+
+      <div className="overflow-x-auto">
+        <table className="w-full border-collapse">
+          <thead>
+            <tr className="bg-neutral-100">
+              <th className="border border-neutral-200 p-3 text-left">ID</th>
+              <th className="border border-neutral-200 p-3 text-left">Image</th>
+              <th className="border border-neutral-200 p-3 text-left">Name</th>
+              <th className="border border-neutral-200 p-3 text-left">
+                Category
+              </th>
+              <th className="border border-neutral-200 p-3 text-left">Price</th>
+              <th className="border border-neutral-200 p-3 text-left">Stock</th>
+              <th className="border border-neutral-200 p-3 text-left">
+                Actions
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            {filteredProducts.map((product) => (
+              <tr key={product._id} className="hover:bg-neutral-50">
+                <td className="border border-neutral-200 p-3 text-neutral-500">
+                  {product._id.slice(-6)}
+                </td>
+                <td className="border border-neutral-200 p-3">
+                  <div className="w-12 h-12 bg-neutral-100 overflow-hidden rounded">
+                    <img
+                      src={
+                        product.images && product.images.length > 0
+                          ? getImageUrl(product.images[0])
+                          : product.image || "/images/tusu.jpg"
+                      }
+                      alt={product.name}
+                      className="w-full h-full object-cover"
+                    />
+                  </div>
+                </td>
+                <td className="border border-neutral-200 p-3 font-medium text-neutral-900">
+                  {product.name}
+                </td>
+                <td className="border border-neutral-200 p-3 capitalize text-neutral-600">
+                  {product.category}
+                </td>
+                <td className="border border-neutral-200 p-3 text-neutral-600">
+                  ₹{product.price?.toFixed(2)}
+                </td>
+                <td className="border border-neutral-200 p-3 text-neutral-600">
+                  {product.stock}
+                </td>
+                <td className="border border-neutral-200 p-3">
+                  <div className="flex space-x-4">
+                    <button
+                      onClick={() =>
+                        navigate(`/admin/products/edit/${product._id}`)
+                      }
+                      className="text-amber hover:text-amber/80 font-medium transition"
+                    >
+                      Edit
+                    </button>
+                    <button
+                      onClick={() => handleDelete(product._id)}
+                      className="text-red-600 hover:text-red-800 font-medium transition"
+                    >
+                      Delete
+                    </button>
+                  </div>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+
+      {filteredProducts.length === 0 && (
+        <div className="text-center py-8">
+          <p className="text-lg text-neutral-500">No products found.</p>
+        </div>
+      )}
+    </div>
+  );
+};
+
+// Orders List Component
+const OrdersList = () => {
+  const [orders, setOrders] = useState([]);
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    const fetchOrders = async () => {
+      try {
+        if (db.__isMock) {
+          setOrders([]);
+          setLoading(false);
+          return;
+        }
+        const q = query(collection(db, "orders"), orderBy("placedAt", "desc"));
+        const querySnapshot = await getDocs(q);
+        const list = [];
+        querySnapshot.forEach((doc) => {
+          list.push({ _id: doc.id, ...doc.data() });
+        });
+        setOrders(list);
+      } catch (err) {
+        console.error("Error fetching orders:", err);
+      } finally {
+        setLoading(false);
+      }
+    };
+    fetchOrders();
+  }, []);
+
+  if (loading) return <div className="p-6">Loading orders...</div>;
+
+  return (
+    <div className="p-6">
+      <h2 className="text-2xl font-serif font-medium mb-6">Orders</h2>
+
+      {orders.length === 0 ? (
+        <div className="text-center py-12 border border-dashed border-neutral-300 rounded">
+          <p className="text-lg text-neutral-500 mb-4">No orders yet.</p>
+          <p className="text-neutral-500">
+            Orders will appear here when customers make purchases.
+          </p>
+        </div>
+      ) : (
+        <div className="overflow-x-auto">
+          <table className="w-full border-collapse">
+            <thead>
+              <tr className="bg-neutral-100">
+                <th className="border border-neutral-200 p-3 text-left">Order ID</th>
+                <th className="border border-neutral-200 p-3 text-left">Date</th>
+                <th className="border border-neutral-200 p-3 text-left">Customer</th>
+                <th className="border border-neutral-200 p-3 text-left">Total</th>
+                <th className="border border-neutral-200 p-3 text-left">Status</th>
+              </tr>
+            </thead>
+            <tbody>
+              {orders.map((order) => (
+                <tr key={order._id} className="hover:bg-neutral-50">
+                  <td className="border border-neutral-200 p-3 font-mono text-sm text-blue-600">
+                    {order.orderId}
+                  </td>
+                  <td className="border border-neutral-200 p-3 text-neutral-600 text-sm">
+                    {new Date(order.placedAt).toLocaleDateString()}
+                  </td>
+                  <td className="border border-neutral-200 p-3 font-medium text-neutral-900">
+                    {order.customerName}
+                  </td>
+                  <td className="border border-neutral-200 p-3 text-neutral-600">
+                    ₹{Number(order.totalAmount || order.total || 0).toFixed(2)}
+                  </td>
+                  <td className="border border-neutral-200 p-3">
+                    <span className="px-2.5 py-1 text-xs font-semibold rounded bg-green-50 text-green-700">
+                      {order.deliveryStatus}
+                    </span>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </div>
+  );
+};
+
+// New Product Form Component
+const NewProduct = () => {
+  const navigate = useNavigate();
+  const queryClient = useQueryClient();
+  const [imageFiles, setImageFiles] = useState([]);
+  const [formData, setFormData] = useState({
+    name: "",
+    brand: "Essmey",
+    category: "women",
+    price: "",
+    mrp: "",
+    volume: "50 ml",
+    concentration: "Eau de Parfum",
+    description: "",
+    stock: "",
+    topNotes: "",
+    middleNotes: "",
+    baseNotes: "",
+    featured: false,
+    bestSeller: false,
+    new: true,
+  });
+  const [loading, setLoading] = useState(false);
+
+  const handleChange = (e) => {
+    const { name, value, type, checked } = e.target;
+    setFormData((prev) => ({
+      ...prev,
+      [name]: type === "checkbox" ? checked : value,
+    }));
+  };
+
+  const handleImageChange = (e) => {
+    const files = Array.from(e.target.files || []).slice(0, 4);
+    setImageFiles(files);
+  };
+
+  const resetForm = () => {
+    setImageFiles([]);
+    setFormData({
+      name: "", brand: "Essmey", category: "women", price: "", mrp: "",
+      volume: "50 ml", concentration: "Eau de Parfum", description: "", stock: "",
+      topNotes: "", middleNotes: "", baseNotes: "", featured: false, bestSeller: false, new: true,
+    });
+    const fileInput = document.getElementById("productImages");
+    if (fileInput) fileInput.value = "";
+  };
+
+  const handleSubmit = async (e) => {
+    e.preventDefault();
+    if (!imageFiles.length) {
+      toast.error("Add at least one product image.");
+      return;
+    }
+    setLoading(true);
+    try {
+      const productSlug = formData.name.toLowerCase().trim().replace(/[^a-z0-9]+/g, "-").replace(/(^-|-$)/g, "");
+      const notes = {
+        top: formData.topNotes.split(",").map((note) => note.trim()).filter(Boolean),
+        middle: formData.middleNotes.split(",").map((note) => note.trim()).filter(Boolean),
+        base: formData.baseNotes.split(",").map((note) => note.trim()).filter(Boolean),
+      };
+
+      if (db.__isMock) {
+        const localSaved = localStorage.getItem("essmey_mock_products_v2");
+        const list = localSaved ? JSON.parse(localSaved) : [];
+        const mockImg = URL.createObjectURL(imageFiles[0]);
+        
+        const newProduct = {
+          _id: `local-custom-${Date.now()}`,
+          name: formData.name,
+          brand: formData.brand,
+          slug: productSlug,
+          price: Number(formData.price),
+          mrp: Number(formData.mrp || formData.price),
+          volume: formData.volume,
+          concentration: formData.concentration,
+          description: formData.description,
+          category: formData.category,
+          stock: Number(formData.stock),
+          featured: formData.featured,
+          bestSeller: formData.bestSeller,
+          new: formData.new,
+          image: mockImg,
+          images: [mockImg],
+          thumbnail: mockImg,
+          notes,
+          createdAt: new Date().toISOString(),
+        };
+
+        list.push(newProduct);
+        localStorage.setItem("essmey_mock_products_v2", JSON.stringify(list));
+        queryClient.invalidateQueries({ queryKey: ["products"] });
+        toast.success("Perfume published in local preview mode.");
+        resetForm();
+        navigate("/admin/products");
+        return;
+      }
+
+      const existingProduct = await getDoc(doc(db, "products", productSlug));
+      if (existingProduct.exists()) {
+        throw new Error("A perfume with this name already exists. Please use a unique name.");
+      }
+
+      const imageUrls = await Promise.all(imageFiles.map(async (file, index) => {
+        const extension = file.name.split(".").pop();
+        const imageRef = ref(storage, `products/${productSlug}/image-${index + 1}-${Date.now()}.${extension}`);
+        await uploadBytes(imageRef, file);
+        return getDownloadURL(imageRef);
+      }));
+
+      await setDoc(doc(db, "products", productSlug), {
+        name: formData.name,
+        brand: formData.brand || "Essmey",
+        slug: productSlug,
+        price: Number(formData.price),
+        mrp: Number(formData.mrp || formData.price),
+        volume: formData.volume,
+        concentration: formData.concentration,
+        description: formData.description,
+        category: formData.category,
+        stock: Number(formData.stock),
+        featured: formData.featured,
+        bestSeller: formData.bestSeller,
+        new: formData.new,
+        image: imageUrls[0],
+        images: imageUrls,
+        thumbnail: imageUrls[0],
+        notes,
+        createdAt: new Date().toISOString(),
+      });
+
+      queryClient.invalidateQueries({ queryKey: ["products"] });
+      toast.success("Perfume published and ready for the storefront.");
+      resetForm();
+      navigate("/admin/products");
+    } catch (error) {
+      console.error("Failed to create product.", error);
+      toast.error(error.message || "Could not publish this perfume.");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  return (
+    <div className="p-5 sm:p-8 bg-[#fbfaf7] min-h-full">
+      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 mb-8">
+        <div>
+          <p className="text-xs font-semibold tracking-[0.24em] uppercase text-amber-700 mb-2">Essmey inventory</p>
+          <h2 className="text-3xl font-serif font-medium text-neutral-950">Perfume Studio</h2>
+          <p className="text-neutral-500 mt-2">Create a complete, store-ready fragrance listing in one place.</p>
+        </div>
+        <button
+          onClick={() => navigate("/admin/products")}
+          className="text-sm font-medium text-neutral-600 hover:text-neutral-950"
+        >
+          Cancel and return to inventory
+        </button>
+      </div>
+
+      <form
+        onSubmit={handleSubmit}
+        className="bg-white border border-stone-200 shadow-[0_12px_50px_rgba(52,38,21,0.08)]"
+      >
+        <div className="p-6 sm:p-8 border-b border-stone-100">
+          <h3 className="font-serif text-xl text-neutral-900">Identity & pricing</h3>
+          <p className="text-sm text-neutral-500 mt-1 mb-6">The details customers see first.</p>
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+          <div>
+            <label htmlFor="name" className="block text-sm font-medium mb-2">
+              Product Name <span className="text-red-500">*</span>
+            </label>
+            <input
+              type="text"
+              id="name"
+              name="name"
+              value={formData.name}
+              onChange={handleChange}
+              className="w-full border border-neutral-300 p-3 focus:border-black outline-none"
+              required
+            />
+          </div>
+          <div>
+            <label htmlFor="brand" className="block text-sm font-medium mb-2">Brand</label>
+            <input id="brand" name="brand" value={formData.brand} onChange={handleChange} className="w-full rounded-lg border border-stone-200 p-3 focus:border-amber-700 focus:ring-2 focus:ring-amber-100 outline-none" />
+          </div>
+
+          <div>
+            <label
+              htmlFor="category"
+              className="block text-sm font-medium mb-2"
+            >
+              Category <span className="text-red-500">*</span>
+            </label>
+            <select
+              id="category"
+              name="category"
+              value={formData.category}
+              onChange={handleChange}
+              className="w-full border border-neutral-300 p-3 focus:border-black outline-none"
+              required
+            >
+              <option value="women">Women</option>
+              <option value="men">Men</option>
+              <option value="unisex">Unisex</option>
+            </select>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-4 gap-6 mt-6">
+          <div>
+            <label htmlFor="mrp" className="block text-sm font-medium mb-2">MRP <span className="text-neutral-400">(optional)</span></label>
+            <input type="number" id="mrp" name="mrp" value={formData.mrp} onChange={handleChange} min="0" className="w-full rounded-lg border border-stone-200 p-3 focus:border-amber-700 focus:ring-2 focus:ring-amber-100 outline-none" />
+          </div>
+          <div>
+            <label htmlFor="price" className="block text-sm font-medium mb-2">
+              Price <span className="text-red-500">*</span>
+            </label>
+            <input
+              type="number"
+              id="price"
+              name="price"
+              value={formData.price}
+              onChange={handleChange}
+              step="0.01"
+              min="0"
+              className="w-full border border-neutral-300 p-3 focus:border-black outline-none"
+              required
+            />
+          </div>
+
+          <div>
+            <label htmlFor="stock" className="block text-sm font-medium mb-2">
+              Stock <span className="text-red-500">*</span>
+            </label>
+            <input
+              type="number"
+              id="stock"
+              name="stock"
+              value={formData.stock}
+              onChange={handleChange}
+              min="0"
+              className="w-full border border-neutral-300 p-3 focus:border-black outline-none"
+              required
+            />
+          </div>
+        </div></div>
+
+        <div className="p-6 sm:p-8 border-b border-stone-100">
+          <h3 className="font-serif text-xl text-neutral-900 mb-6">Fragrance profile</h3>
+        <div className="mb-6">
+          <label
+            htmlFor="description"
+            className="block text-sm font-medium mb-2"
+          >
+            Description <span className="text-red-500">*</span>
+          </label>
+          <textarea
+            id="description"
+            name="description"
+            value={formData.description}
+            onChange={handleChange}
+            rows="4"
+            className="w-full rounded-lg border border-stone-200 p-3 focus:border-amber-700 focus:ring-2 focus:ring-amber-100 outline-none"
+            required
+          ></textarea>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-6 mb-6">
+          <div>
+            <label htmlFor="volume" className="block text-sm font-medium mb-2">Bottle volume</label>
+            <input id="volume" name="volume" value={formData.volume} onChange={handleChange} placeholder="e.g. 50 ml" className="w-full rounded-lg border border-stone-200 p-3 focus:border-amber-700 focus:ring-2 focus:ring-amber-100 outline-none" />
+          </div>
+          <div>
+            <label htmlFor="concentration" className="block text-sm font-medium mb-2">Concentration</label>
+            <select id="concentration" name="concentration" value={formData.concentration} onChange={handleChange} className="w-full rounded-lg border border-stone-200 p-3 focus:border-amber-700 focus:ring-2 focus:ring-amber-100 outline-none"><option>Eau de Parfum</option><option>Eau de Toilette</option><option>Parfum</option><option>Body Mist</option></select>
+          </div>
+        </div>
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+          {[['topNotes', 'Top notes', 'Bergamot, Pear'], ['middleNotes', 'Heart notes', 'Rose, Jasmine'], ['baseNotes', 'Base notes', 'Vanilla, Musk']].map(([name, label, placeholder]) => <div key={name}><label htmlFor={name} className="block text-sm font-medium mb-2">{label}</label><input id={name} name={name} value={formData[name]} onChange={handleChange} placeholder={placeholder} className="w-full rounded-lg border border-stone-200 p-3 focus:border-amber-700 focus:ring-2 focus:ring-amber-100 outline-none" /><p className="text-xs text-neutral-400 mt-1">Separate notes with commas</p></div>)}
+        </div></div>
+
+        <div className="p-6 sm:p-8 border-b border-stone-100">
+          <h3 className="font-serif text-xl text-neutral-900 mb-2">Visuals & availability</h3>
+          <p className="text-sm text-neutral-500 mb-6">Upload up to four product photos. The first image is used as the cover.</p>
+        <div className="mb-6">
+          <label className="block text-sm font-medium mb-2">
+            Product Image / Take Photo <span className="text-red-500">*</span>
+          </label>
+          <input
+            id="productImages"
+            type="file"
+            accept="image/*"
+            capture="environment"
+            onChange={handleImageChange}
+            required
+            multiple
+            className="w-full rounded-lg border border-dashed border-stone-300 p-4 focus:border-amber-700 outline-none bg-stone-50"
+          />
+          <p className="text-xs text-neutral-500 mt-1">
+            Mobile camera upload is supported. Use clear, vertical bottle photos for the best storefront result.
+          </p>
+          {imageFiles.length > 0 && <div className="grid grid-cols-4 gap-3 mt-4">{imageFiles.map((file) => <img key={`${file.name}-${file.size}`} src={URL.createObjectURL(file)} alt="Product upload preview" className="aspect-square object-cover rounded-lg border border-stone-200" />)}</div>}
+        </div>
+
+        <div className="mb-2">
+          <label className="block text-sm font-medium mb-2">
+            Product Features
+          </label>
+          <div className="space-y-2">
+            <label className="flex items-center">
+              <input
+                type="checkbox"
+                name="featured"
+                checked={formData.featured}
+                onChange={handleChange}
+                className="mr-2"
+              />
+              <span>Featured Product</span>
+            </label>
+            <label className="flex items-center">
+              <input
+                type="checkbox"
+                name="bestSeller"
+                checked={formData.bestSeller}
+                onChange={handleChange}
+                className="mr-2"
+              />
+              <span>Best Seller</span>
+            </label>
+            <label className="flex items-center">
+              <input
+                type="checkbox"
+                name="new"
+                checked={formData.new}
+                onChange={handleChange}
+                className="mr-2"
+              />
+              <span>New Arrival</span>
+            </label>
+          </div>
+        </div>
+
+        </div>
+        <div className="p-6 sm:p-8 bg-stone-50 flex flex-col sm:flex-row gap-3 sm:items-center sm:justify-between"><p className="text-sm text-neutral-500">Your product will appear on the storefront as soon as it is published.</p><button type="submit" className="btn-primary rounded-lg bg-[#2b1d12] hover:bg-[#55351f]" disabled={loading}>{loading ? "Publishing..." : "Publish perfume"}</button></div>
+      </form>
+    </div>
+  );
+};
+
+// Edit Product Form Component
+const EditProduct = () => {
+  const { id } = useParams();
+  const navigate = useNavigate();
+  const queryClient = useQueryClient();
+  const { data: allProducts = [] } = useProducts();
+  const [imageFile, setImageFile] = useState(null);
+  const [loading, setLoading] = useState(false);
+  const [formData, setFormData] = useState(null);
+
+  useEffect(() => {
+    const product = allProducts.find((p) => p._id === id);
+    if (product) {
+      setFormData({
+        name: product.name || "",
+        category: product.category || "women",
+        price: product.price || "",
+        description: product.description || "",
+        stock: product.stock || 0,
+        featured: product.featured || false,
+        bestSeller: product.bestSeller || false,
+        new: product.new || false,
+      });
+    }
+  }, [id, allProducts]);
+
+  const handleChange = (e) => {
+    const { name, value, type, checked } = e.target;
+    setFormData((prev) => ({
+      ...prev,
+      [name]: type === "checkbox" ? checked : value,
+    }));
+  };
+
+  const handleImageChange = (e) => {
+    if (e.target.files && e.target.files[0]) {
+      setImageFile(e.target.files[0]);
+    }
+  };
+
+  const handleSubmit = async (e) => {
+    e.preventDefault();
+    setLoading(true);
+    try {
+      if (db.__isMock) {
+        const localSaved = localStorage.getItem("essmey_mock_products_v2");
+        if (localSaved) {
+          const list = JSON.parse(localSaved);
+          const index = list.findIndex((p) => p._id === id);
+          if (index !== -1) {
+            const product = list[index];
+            list[index] = {
+              ...product,
+              name: formData.name,
+              price: Number(formData.price),
+              description: formData.description,
+              category: formData.category,
+              stock: Number(formData.stock),
+              featured: formData.featured,
+              bestSeller: formData.bestSeller,
+              new: formData.new,
+            };
+            localStorage.setItem("essmey_mock_products_v2", JSON.stringify(list));
+          }
+        }
+        queryClient.invalidateQueries({ queryKey: ["products"] });
+        toast.success("Product updated successfully! (Local Mock Mode)");
+        navigate("/admin/products");
+        setLoading(false);
+        return;
+      }
+
+      const product = allProducts.find((p) => p._id === id);
+      const productSlug = product?.slug || formData.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/(^-|-$)/g, "");
+
+      let updatePayload = {
+        name: formData.name,
+        price: Number(formData.price),
+        description: formData.description,
+        category: formData.category,
+        stock: Number(formData.stock),
+        featured: formData.featured,
+        bestSeller: formData.bestSeller,
+        new: formData.new,
+      };
+
+      if (imageFile) {
+        const extension = imageFile.name.split(".").pop();
+        const imageRef = ref(storage, `products/${productSlug}/image-1-${Date.now()}.${extension}`);
+        await uploadBytes(imageRef, imageFile);
+        const url = await getDownloadURL(imageRef);
+        
+        updatePayload.image = url;
+        updatePayload.images = [url];
+        updatePayload.thumbnail = url;
+      }
+
+      await updateDoc(doc(db, "products", id), updatePayload);
+      queryClient.invalidateQueries({ queryKey: ["products"] });
+      toast.success("Product updated successfully!");
+      navigate("/admin/products");
+    } catch (error) {
+      console.error(error);
+      toast.error("Failed to update product");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  if (!formData) return <div className="p-6">Loading product...</div>;
+
+  return (
+    <div className="p-6">
+      <div className="flex justify-between items-center mb-6">
+        <h2 className="text-2xl font-serif font-medium">Edit Product</h2>
+        <button
+          onClick={() => navigate("/admin/products")}
+          className="text-neutral-600 hover:text-neutral-900"
+        >
+          Cancel
+        </button>
+      </div>
+      <form
+        onSubmit={handleSubmit}
+        className="bg-white p-6 border border-neutral-200"
+      >
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-6 mb-6">
+          <div>
+            <label className="block text-sm font-medium mb-2">Name</label>
+            <input
+              type="text"
+              name="name"
+              value={formData.name}
+              onChange={handleChange}
+              className="w-full border border-neutral-300 p-3 focus:border-black outline-none"
+              required
+            />
+          </div>
+          <div>
+            <label className="block text-sm font-medium mb-2">Category</label>
+            <select
+              name="category"
+              value={formData.category}
+              onChange={handleChange}
+              className="w-full border border-neutral-300 p-3 focus:border-black outline-none"
+              required
+            >
+              <option value="women">Women</option>
+              <option value="men">Men</option>
+              <option value="unisex">Unisex</option>
+            </select>
+          </div>
+        </div>
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-6 mb-6">
+          <div>
+            <label className="block text-sm font-medium mb-2">Price</label>
+            <input
+              type="number"
+              name="price"
+              value={formData.price}
+              onChange={handleChange}
+              step="0.01"
+              className="w-full border border-neutral-300 p-3"
+              required
+            />
+          </div>
+          <div>
+            <label className="block text-sm font-medium mb-2">Stock</label>
+            <input
+              type="number"
+              name="stock"
+              value={formData.stock}
+              onChange={handleChange}
+              className="w-full border border-neutral-300 p-3"
+              required
+            />
+          </div>
+        </div>
+        <div className="mb-6">
+          <label className="block text-sm font-medium mb-2">Description</label>
+          <textarea
+            name="description"
+            value={formData.description}
+            onChange={handleChange}
+            rows="4"
+            className="w-full border border-neutral-300 p-3"
+            required
+          ></textarea>
+        </div>
+        <div className="mb-6">
+          <label className="block text-sm font-medium mb-2">
+            New Image (Optional)
+          </label>
+          <input
+            type="file"
+            accept="image/*"
+            onChange={handleImageChange}
+            className="w-full border border-neutral-300 p-3 bg-neutral-50"
+          />
+        </div>
+        <div className="mb-6">
+          <label className="block text-sm font-medium mb-2">Features</label>
+          <div className="space-y-2">
+            <label className="flex items-center">
+              <input
+                type="checkbox"
+                name="featured"
+                checked={formData.featured}
+                onChange={handleChange}
+                className="mr-2"
+              />{" "}
+              Featured Product
+            </label>
+            <label className="flex items-center">
+              <input
+                type="checkbox"
+                name="bestSeller"
+                checked={formData.bestSeller}
+                onChange={handleChange}
+                className="mr-2"
+              />{" "}
+              Best Seller
+            </label>
+            <label className="flex items-center">
+              <input
+                type="checkbox"
+                name="new"
+                checked={formData.new}
+                onChange={handleChange}
+                className="mr-2"
+              />{" "}
+              New Arrival
+            </label>
+          </div>
+        </div>
+        <button type="submit" className="btn-primary" disabled={loading}>
+          {loading ? "Saving..." : "Update Product"}
+        </button>
+      </form>
+    </div>
+  );
+};
+
+// Stats Component
+const Stats = () => {
+  const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul"];
+  const revenue = [450, 820, 600, 1200, 2100, 1800, 3200];
+  const maxRev = Math.max(...revenue);
+
+  return (
+    <div className="p-6">
+      <h2 className="text-2xl font-serif font-medium mb-6">
+        Revenue Analytics
+      </h2>
+
+      <div className="bg-white p-6 border border-neutral-200 shadow-sm rounded-lg mb-8">
+        <h3 className="text-lg font-medium text-neutral-800 mb-6">
+          Revenue Over Time (Projected)
+        </h3>
+        <div className="flex items-end space-x-4 h-64 border-b border-neutral-200 pb-2">
+          {revenue.map((amount, idx) => (
+            <div
+              key={idx}
+              className="flex-1 flex flex-col items-center group relative"
+            >
+              <div className="absolute -top-10 opacity-0 group-hover:opacity-100 transition-opacity bg-black text-white text-xs py-1 px-2 rounded">
+                ₹{amount}
+              </div>
+              <div
+                className="w-full bg-amber/80 hover:bg-amber transition-all duration-300 rounded-t-sm"
+                style={{ height: `${(amount / maxRev) * 100}%` }}
+              ></div>
+              <span className="text-xs text-neutral-500 mt-2">
+                {months[idx]}
+              </span>
+            </div>
+          ))}
+        </div>
+      </div>
+
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+        <div className="bg-white p-6 border border-neutral-200 shadow-sm rounded-lg">
+          <h3 className="text-lg font-medium text-neutral-800 mb-2">
+            Top Performing Category
+          </h3>
+          <p className="text-4xl font-serif text-amber">Women's Premium</p>
+          <p className="text-sm text-neutral-500 mt-2">+24% vs last month</p>
+        </div>
+        <div className="bg-white p-6 border border-neutral-200 shadow-sm rounded-lg">
+          <h3 className="text-lg font-medium text-neutral-800 mb-2">
+            Customer Retention
+          </h3>
+          <p className="text-4xl font-serif text-amber">68%</p>
+          <p className="text-sm text-neutral-500 mt-2">
+            Highly engaged user base
+          </p>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+// Admin Layout Component
+const AdminLayout = ({ children }) => {
+  const location = useLocation();
+  const navigate = useNavigate();
+  const { user, isAuthenticated, logout } = useAuth();
+
+  if (!isAuthenticated) return null;
+
+  return (
+    <div className="pt-24 pb-16">
+      <div className="container-custom">
+        <h1 className="text-3xl font-serif font-medium mb-8">Admin Panel</h1>
+
+        <div className="grid grid-cols-1 lg:grid-cols-5 gap-8">
+          {/* Sidebar Navigation */}
+          <div className="lg:col-span-1">
+            <div className="bg-white border border-neutral-200 divide-y divide-neutral-200">
+              <Link
+                to="/admin"
+                className={`block p-4 hover:bg-neutral-50 ${
+                  location.pathname === "/admin"
+                    ? "bg-neutral-100 font-medium"
+                    : ""
+                }`}
+              >
+                Dashboard
+              </Link>
+              <Link
+                to="/admin/products"
+                className={`block p-4 hover:bg-neutral-50 ${
+                  location.pathname.includes("/admin/products")
+                    ? "bg-neutral-100 font-medium"
+                    : ""
+                }`}
+              >
+                Products
+              </Link>
+              <Link
+                to="/admin/orders"
+                className={`block p-4 hover:bg-neutral-50 ${
+                  location.pathname.includes("/admin/orders")
+                    ? "bg-neutral-100 font-medium"
+                    : ""
+                }`}
+              >
+                Orders
+              </Link>
+              <Link
+                to="/admin/stats"
+                className={`block p-4 hover:bg-neutral-50 ${
+                  location.pathname.includes("/admin/stats")
+                    ? "bg-neutral-100 font-medium"
+                    : ""
+                }`}
+              >
+                Statistics
+              </Link>
+              <Link
+                to="/admin/migrate"
+                className={`block p-4 hover:bg-neutral-50 ${
+                  location.pathname.includes("/admin/migrate")
+                    ? "bg-neutral-100 font-medium"
+                    : ""
+                }`}
+              >
+                Data Migration
+              </Link>
+              <button
+                onClick={async () => { await logout(); navigate("/login"); }}
+                className="block w-full text-left p-4 text-red-600 hover:bg-neutral-50"
+              >
+                Logout
+              </button>
+            </div>
+          </div>
+
+          {/* Main Content */}
+          <div className="lg:col-span-4 bg-white border border-neutral-200">
+            <Routes>
+              <Route index element={<Dashboard />} />
+              <Route path="products" element={<ProductsList />} />
+              <Route path="products/new" element={<NewProduct />} />
+              <Route path="products/edit/:id" element={<EditProduct />} />
+              <Route path="orders" element={<OrdersList />} />
+              <Route path="stats" element={<Stats />} />
+              <Route path="migrate" element={<Migrate />} />
+            </Routes>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+// Main Admin Component
+const Admin = () => {
+  return <AdminLayout />;
+};
+
+export default Admin;
